@@ -1,0 +1,915 @@
+---
+title: "Reflection on Ensembles, Model Comparisons with, and Interpretations with Group Project Data"
+author: "Grace Sen"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 4
+    toc-expand: 1
+    toc-location: right-body
+    toc-title: "Contents"
+    number-sections: true
+    code-fold: show
+    code-tools: true
+    theme: cosmo
+    highlight-style: github
+    df-print: paged
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+  freeze: true
+---
+
+# Analytics Objective
+
+## Project Overview
+
+This project applies multiple machine learning models to predict whether a customer will convert in a digital marketing campaign. The goal is to compare the performance of Logistic Regression, Decision Tree, Random Forest, and XGBoost to determine which model provides the most accurate predictions for customer conversion.
+
+## Analytics Objective
+
+The analytics objective is to predict customer conversion using customer demographics, campaign characteristics, website engagement, email interactions, and purchase history. Accurate predictions can help marketers identify customers who are more likely to convert, improve campaign targeting, and allocate marketing resources more effectively.
+
+## Machine Learning Task
+
+- **Learning Type:** Supervised learning
+- **Outcome Variable:** `Conversion`
+- **Feature Variables:** Age, Gender, Income, Campaign Type, Campaign Channel, Ad Spend, Website Visits, Pages Per Visit, Time on Site, Email Opens, Email Clicks, Previous Purchases, Loyalty Points, and other customer engagement variables.
+- **Machine Learning Category:** Classification
+
+::: callout-note
+This project compares four classification models:
+
+Logistic Regression, Decision Tree, Random Forest, and XGBoost are compared to determine which model provides the best predictive performance for customer conversion.
+:::
+
+# Data Preparation
+
+## Load Libraries
+
+The analysis uses the **tidymodels** framework for building and comparing machine learning models. Additional packages are used for data manipulation, visualization, decision trees, Random Forests, and XGBoost.
+
+```{r}
+library(tidymodels)
+library(tidyverse)
+library(rpart.plot)
+library(ranger)
+library(xgboost)
+library(vip)
+library(kableExtra)
+
+tidymodels_prefer()
+```
+
+## Load Dataset
+
+The Digital Marketing Campaign Dataset contains customer demographics, campaign characteristics, online engagement, purchase history, and the customer conversion outcome.
+
+```{r}
+marketing <- read_csv("~/Documents/IBM6540/digital_marketing_campaign_dataset.csv")
+
+marketing <- marketing %>%
+  mutate(
+    Conversion = factor(
+      Conversion,
+      levels = c(0, 1),
+      labels = c("No", "Yes")
+    )
+  )
+```
+
+## Explore the Dataset
+
+```{r}
+glimpse(marketing)
+```
+
+```{r}
+summary(marketing)
+```
+
+## Remove Unnecessary Variables
+
+`CustomerID` is a unique identifier and is removed before modeling because it does not contribute to predicting customer conversion.
+
+```{r}
+marketing <- marketing %>%
+  select(-CustomerID)
+```
+
+## Check Missing Values
+
+```{r}
+marketing %>%
+  summarise(across(everything(), ~sum(is.na(.)))) %>%
+  pivot_longer(
+    everything(),
+    names_to = "Variable",
+    values_to = "Missing_Values"
+  )
+```
+
+::: callout-note
+Before building the models, the dataset is explored to understand its structure and identify any missing values. Removing unnecessary variables and checking data quality helps ensure the machine learning models are trained using relevant information.
+:::
+
+# Machine Learning Workflow
+
+## Data Splitting
+
+Before building the machine learning models, the dataset is divided into training and testing sets. The training set is used to train the models, while the testing set is reserved for evaluating model performance on unseen data.
+
+### Split the Data into Training and Testing Sets
+
+```{r}
+set.seed(123)
+
+marketing_split <- initial_split(
+  marketing,
+  prop = 0.8,
+  strata = Conversion
+)
+
+marketing_train <- training(marketing_split)
+marketing_test  <- testing(marketing_split)
+```
+
+### Training and Testing Dataset Sizes
+
+```{r}
+tibble(
+  Dataset = c("Training", "Testing"),
+  Observations = c(
+    nrow(marketing_train),
+    nrow(marketing_test)
+  )
+)
+```
+
+### Class Distribution in the Training Set
+
+```{r}
+marketing_train %>%
+  count(Conversion) %>%
+  mutate(
+    Percent = scales::percent(n / sum(n))
+  )
+```
+
+### Class Distribution in the Testing Set
+
+```{r}
+marketing_test %>%
+  count(Conversion) %>%
+  mutate(
+    Percent = scales::percent(n / sum(n))
+  )
+```
+
+::: callout-tip
+A stratified split preserves the proportion of converted and non-converted customers in both the training and testing datasets, providing a more reliable evaluation of model performance.
+:::
+
+## Data Preprocessing
+
+The same preprocessing recipe is applied to all four machine learning models to ensure a fair comparison. Numeric variables are imputed using the median, categorical variables are prepared for unseen levels, and predictors with zero variance are removed.
+
+### Create the Recipe
+
+```{r}
+marketing_recipe <-
+  recipe(Conversion ~ ., data = marketing_train) %>%
+  step_rm(AdvertisingPlatform, AdvertisingTool) %>%
+  step_impute_median(all_numeric_predictors()) %>%
+  step_novel(all_nominal_predictors()) %>%
+  step_unknown(all_nominal_predictors()) %>%
+  step_dummy(all_nominal_predictors(), one_hot = TRUE) %>%
+  step_zv(all_predictors())
+```
+
+### Prepare the Recipe
+
+```{r}
+marketing_prep <- prep(marketing_recipe)
+```
+
+### Review the Recipe
+
+```{r}
+marketing_prep
+```
+
+### Bake the Training Data
+
+```{r}
+bake(
+  marketing_prep,
+  new_data = marketing_train
+) %>%
+  glimpse()
+```
+
+::: callout-note
+A shared preprocessing recipe ensures that all four models receive the same input data. This allows differences in performance to be attributed to the models themselves rather than differences in data preparation.
+:::
+
+# Model 1: Logistic Regression
+
+## Why Logistic Regression?
+
+Logistic Regression was selected as the baseline model because the outcome variable, **Conversion**, is binary (Yes/No). It provides a simple and interpretable model that estimates the probability of customer conversion based on the predictor variables. Its results will serve as a benchmark for comparing the tree-based ensemble methods.
+
+::: callout-note
+Logistic Regression is commonly used for binary classification problems because it is easy to interpret and provides a strong baseline for model comparison.
+:::
+
+## Model Specification
+
+### Specify the Model
+
+```{r}
+log_spec <-
+  logistic_reg() %>%
+  set_engine("glm") %>%
+  set_mode("classification")
+```
+
+## Workflow
+
+### Create the Workflow
+
+```{r}
+log_workflow <-
+  workflow() %>%
+  add_recipe(marketing_recipe) %>%
+  add_model(log_spec)
+```
+
+## Model Fitting
+
+### Fit the Model
+
+```{r}
+log_fit <-
+  fit(
+    log_workflow,
+    data = marketing_train
+  )
+```
+
+### Review Model Coefficients
+
+```{r}
+tidy(extract_fit_parsnip(log_fit))
+```
+
+## Model Evaluation
+
+### Generate Predictions
+
+```{r}
+log_preds <-
+  augment(
+    log_fit,
+    new_data = marketing_test
+  )
+```
+
+### Confusion Matrix
+
+```{r}
+conf_mat(
+  log_preds,
+  truth = Conversion,
+  estimate = .pred_class
+)
+```
+
+### Performance Metrics
+
+```{r}
+log_preds %>%
+  metric_set(
+    accuracy,
+    roc_auc,
+    sens,
+    spec
+  )(
+    truth = Conversion,
+    estimate = .pred_class,
+    .pred_Yes
+  )
+```
+
+## Interpretation
+
+Logistic Regression serves as the baseline model for predicting customer conversion. On the testing data, the model achieved an **accuracy of 89.2%**, **sensitivity of 16.7%**, **specificity of 99.4%**, and a **ROC AUC of 0.236**. The high accuracy and specificity indicate that the model correctly identified most customers who did not convert, but the low sensitivity shows that it missed many customers who actually converted.
+
+Overall, Logistic Regression provides a simple and interpretable benchmark for comparison. The model coefficients suggest that variables related to customer engagement, such as **ClickThroughRate**, **TimeOnSite**, **EmailClicks**, **PreviousPurchases**, and **ConversionRate**, have the strongest positive relationships with customer conversion. The performance of this baseline model will be compared with the Decision Tree, Random Forest, and XGBoost models to determine whether more flexible tree-based methods provide better predictive performance.
+
+## 10-Fold Cross-Validation
+
+```{r}
+set.seed(123)
+
+marketing_folds <-
+  vfold_cv(
+    marketing_train,
+    v = 10,
+    strata = Conversion
+  )
+
+log_cv <-
+  tune::fit_resamples(
+    log_workflow,
+    resamples = marketing_folds,
+    metrics = metric_set(
+      roc_auc,
+      accuracy
+    )
+  )
+
+collect_metrics(log_cv)
+```
+
+# Model 2: Decision Tree
+
+## Why Decision Tree?
+
+A Decision Tree was selected because it can capture nonlinear relationships and interactions between variables while remaining easy to interpret. Unlike Logistic Regression, a Decision Tree creates a series of decision rules that can help explain why customers are predicted to convert or not convert.
+
+::: callout-note
+Decision Trees are intuitive because they mimic a sequence of yes/no decisions. However, they can easily overfit the training data, so hyperparameter tuning is important to improve their performance.
+:::
+
+## Model Specification
+
+### Specify the Decision Tree Model
+
+```{r}
+tree_spec <-
+  decision_tree(
+    cost_complexity = tune(),
+    tree_depth = tune(),
+    min_n = tune()
+  ) %>%
+  set_engine("rpart") %>%
+  set_mode("classification")
+```
+
+## Workflow
+
+### Create the Workflow
+
+```{r}
+tree_workflow <-
+  workflow() %>%
+  add_recipe(marketing_recipe) %>%
+  add_model(tree_spec)
+```
+
+## Hyperparameter Tuning
+
+### Create 10-Fold Cross-Validation
+
+```{r}
+set.seed(123)
+
+marketing_folds <-
+  vfold_cv(
+    marketing_train,
+    v = 10,
+    strata = Conversion
+  )
+```
+
+### Create a Tuning Grid
+
+```{r}
+tree_grid <-
+  grid_regular(
+    cost_complexity(),
+    tree_depth(),
+    min_n(),
+    levels = 4
+  )
+```
+
+### Tune the Model
+
+```{r}
+set.seed(123)
+
+tree_tune_results <-
+  tune_grid(
+    tree_workflow,
+    resamples = marketing_folds,
+    grid = tree_grid,
+    metrics = metric_set(
+      roc_auc,
+      accuracy
+    )
+  )
+```
+
+### Select the Best Model
+
+```{r}
+best_tree <-
+  select_best(
+    tree_tune_results,
+    metric = "roc_auc"
+  )
+
+best_tree
+```
+
+### Finalize the Workflow
+
+```{r}
+tree_final_workflow <-
+  finalize_workflow(
+    tree_workflow,
+    best_tree
+  )
+```
+
+## Model Fitting
+
+### Fit the Tuned Decision Tree
+
+```{r}
+tree_fit <-
+  fit(
+    tree_final_workflow,
+    data = marketing_train
+  )
+```
+
+### Visualize the Tree
+
+```{r}
+tree_fit %>%
+  extract_fit_engine() %>%
+  rpart.plot(
+    type = 3,
+    extra = 104,
+    fallen.leaves = TRUE,
+    box.palette = "GnBu"
+  )
+```
+
+## Model Evaluation
+
+### Generate Predictions
+
+```{r}
+tree_preds <-
+  augment(
+    tree_fit,
+    new_data = marketing_test
+  )
+```
+
+### Confusion Matrix
+
+```{r}
+conf_mat(
+  tree_preds,
+  truth = Conversion,
+  estimate = .pred_class
+)
+```
+
+### Performance Metrics
+
+```{r}
+tree_preds %>%
+  metric_set(
+    accuracy,
+    roc_auc,
+    sens,
+    spec
+  )(
+    truth = Conversion,
+    estimate = .pred_class,
+    .pred_Yes
+  )
+```
+
+## Interpretation
+
+The tuned Decision Tree selected a **tree depth of 10**, **minimum node size of 27**, and a very small **cost complexity (1e-10)** based on 10-fold cross-validation. These hyperparameters allowed the model to capture more complex relationships while controlling overfitting.
+
+On the testing data, the Decision Tree achieved an **accuracy of 87.7%**, **sensitivity of 35.4%**, **specificity of 95.1%**, and a **ROC AUC of 0.294**. Compared with the Logistic Regression model, the Decision Tree identified a larger proportion of customers who converted (higher sensitivity), although its overall ROC AUC remained relatively low. The tuned Decision Tree will later be compared with the Random Forest and XGBoost models to determine whether more advanced ensemble methods provide better predictive performance.
+
+# Model 3: Random Forest
+
+## Why Random Forest?
+
+Random Forest was selected because it is an ensemble learning method that combines many decision trees to improve prediction accuracy and reduce overfitting. By averaging predictions from multiple trees, Random Forest is generally more stable and performs better on unseen data than a single Decision Tree.
+
+::: callout-note
+Random Forest uses bootstrap sampling and randomly selected predictors at each split, allowing individual trees to learn different patterns before combining their predictions.
+:::
+
+## Model Specification
+
+### Specify the Random Forest Model
+
+```{r}
+rf_spec <-
+  rand_forest(
+    trees = 500,
+    mtry = tune(),
+    min_n = tune()
+  ) %>%
+  set_engine(
+    "ranger",
+    importance = "impurity"
+  ) %>%
+  set_mode("classification")
+```
+
+## Workflow
+
+### Create the Workflow
+
+```{r}
+rf_workflow <-
+  workflow() %>%
+  add_recipe(marketing_recipe) %>%
+  add_model(rf_spec)
+```
+
+## Hyperparameter Tuning
+
+### Create a Tuning Grid
+
+```{r}
+rf_grid <-
+  grid_regular(
+    mtry(range = c(2L, 10L)),
+    min_n(range = c(2L, 20L)),
+    levels = 5
+  )
+```
+
+### Tune the Random Forest
+
+```{r}
+set.seed(123)
+
+rf_tune_results <-
+  tune_grid(
+    rf_workflow,
+    resamples = marketing_folds,
+    grid = rf_grid,
+    metrics = metric_set(
+      roc_auc,
+      accuracy
+    )
+  )
+```
+
+### Select the Best Model
+
+```{r}
+best_rf <-
+  select_best(
+    rf_tune_results,
+    metric = "roc_auc"
+  )
+
+best_rf
+```
+
+### Finalize the Workflow
+
+```{r}
+rf_final_workflow <-
+  finalize_workflow(
+    rf_workflow,
+    best_rf
+  )
+```
+
+## Model Fitting
+
+### Fit the Tuned Random Forest
+
+```{r}
+rf_fit <-
+  fit(
+    rf_final_workflow,
+    data = marketing_train
+  )
+```
+
+## Model Evaluation
+
+### Generate Predictions
+
+```{r}
+rf_preds <-
+  augment(
+    rf_fit,
+    new_data = marketing_test
+  )
+```
+
+### Confusion Matrix
+
+```{r}
+conf_mat(
+  rf_preds,
+  truth = Conversion,
+  estimate = .pred_class
+)
+```
+
+### Performance Metrics
+
+```{r}
+rf_preds %>%
+  metric_set(
+    accuracy,
+    roc_auc,
+    sens,
+    spec
+  )(
+    truth = Conversion,
+    estimate = .pred_class,
+    .pred_Yes
+  )
+```
+
+## Interpretation
+
+The Random Forest model was tuned using 10-fold cross-validation to identify the best combination of hyperparameters. The optimal model selected **mtry = 2** and **min_n = 20**, indicating that the model performed best when considering a small number of predictors at each split while maintaining relatively large terminal nodes.
+
+On the testing data, the tuned Random Forest achieved an **accuracy of 87.8%**, **specificity of 100.0%**, **sensitivity of 1.0%**, and a **ROC AUC of 0.199**. The model classified almost all customers as converters, resulting in very high specificity but extremely low sensitivity. These results suggest that although the model produced high overall accuracy, it struggled to correctly identify customers in both classes. The Random Forest will be compared with Logistic Regression, Decision Tree, and XGBoost using cross-validation to determine which model provides the best overall predictive performance.
+
+# Model 4: XGBoost
+
+## Why XGBoost?
+
+XGBoost is an advanced boosting algorithm that builds decision trees sequentially, with each new tree correcting the errors made by previous trees. It is known for its high predictive accuracy, efficient computation, and ability to model complex nonlinear relationships. Because of these strengths, XGBoost is commonly used in machine learning competitions and real-world predictive analytics.
+
+::: callout-note
+Unlike Random Forest, which builds trees independently, XGBoost builds trees one at a time, allowing each tree to improve upon the previous model's mistakes.
+:::
+
+## Model Specification
+
+### Specify the XGBoost Model
+
+```{r}
+xgb_spec <-
+  boost_tree(
+    trees = tune(),
+    tree_depth = tune(),
+    learn_rate = tune(),
+    min_n = tune()
+  ) %>%
+  set_engine("xgboost") %>%
+  set_mode("classification")
+```
+
+## Workflow
+
+### Create the Workflow
+
+```{r}
+xgb_workflow <-
+  workflow() %>%
+  add_recipe(marketing_recipe) %>%
+  add_model(xgb_spec)
+```
+
+## Hyperparameter Tuning
+
+### Create a Tuning Grid
+
+```{r}
+xgb_grid <-
+  grid_regular(
+    trees(range = c(100L, 500L)),
+    tree_depth(),
+    learn_rate(range = c(-3, -1)),
+    min_n(),
+    levels = 3
+  )
+```
+
+### Tune the XGBoost Model
+
+```{r}
+set.seed(123)
+
+xgb_tune_results <-
+  tune_grid(
+    xgb_workflow,
+    resamples = marketing_folds,
+    grid = xgb_grid,
+    metrics = metric_set(
+      roc_auc,
+      accuracy
+    )
+  )
+```
+
+### Select the Best Model
+
+```{r}
+best_xgb <-
+  select_best(
+    xgb_tune_results,
+    metric = "roc_auc"
+  )
+
+best_xgb
+```
+
+### Finalize the Workflow
+
+```{r}
+xgb_final_workflow <-
+  finalize_workflow(
+    xgb_workflow,
+    best_xgb
+  )
+```
+
+## Model Fitting
+
+### Fit the Tuned XGBoost Model
+
+```{r}
+xgb_fit <-
+  fit(
+    xgb_final_workflow,
+    data = marketing_train
+  )
+```
+
+## Model Evaluation
+
+### Generate Predictions
+
+```{r}
+xgb_preds <-
+  augment(
+    xgb_fit,
+    new_data = marketing_test
+  )
+```
+
+### Confusion Matrix
+
+```{r}
+conf_mat(
+  xgb_preds,
+  truth = Conversion,
+  estimate = .pred_class
+)
+```
+
+### Performance Metrics
+
+```{r}
+xgb_preds %>%
+  metric_set(
+    accuracy,
+    roc_auc,
+    sens,
+    spec
+  )(
+    truth = Conversion,
+    estimate = .pred_class,
+    .pred_Yes
+  )
+```
+
+## Interpretation
+
+The XGBoost model was tuned using 10-fold cross-validation to identify the best combination of hyperparameters. The optimal model used **500 trees**, a **tree depth of 1**, a **minimum node size of 21**, and a **learning rate of 0.10**. These settings allowed the model to gradually improve predictions while helping to reduce overfitting.
+
+On the testing data, XGBoost achieved an **accuracy of 91.6%**, **sensitivity of 35.4%**, **specificity of 99.6%**, and a **ROC AUC of 0.179**. Among the four models evaluated individually on the test set, XGBoost produced the highest accuracy while maintaining high specificity. The final decision on the best-performing model, however, will be based on the 10-fold cross-validation results, which provide a more reliable estimate of performance on unseen data.
+
+# Model Comparison
+
+## 10-Fold Cross-Validation
+
+To fairly compare the four machine learning models, 10-fold cross-validation was used. This approach repeatedly trains and validates each model on different subsets of the training data, producing a more reliable estimate of predictive performance than a single train/test split.
+
+## Compare CV ROC AUC
+
+### Collect Cross-Validation Results
+
+```{r}
+model_results <-
+  
+  bind_rows(
+    
+    collect_metrics(log_cv) %>%
+      filter(.metric == "roc_auc") %>%
+      mutate(Model = "Logistic Regression"),
+    
+    show_best(tree_tune_results,
+              metric = "roc_auc",
+              n = 1) %>%
+      mutate(Model = "Decision Tree"),
+    
+    show_best(rf_tune_results,
+              metric = "roc_auc",
+              n = 1) %>%
+      mutate(Model = "Random Forest"),
+    
+    show_best(xgb_tune_results,
+              metric = "roc_auc",
+              n = 1) %>%
+      mutate(Model = "XGBoost")
+    
+  ) %>%
+  
+  select(
+    Model,
+    mean,
+    std_err
+  ) %>%
+  
+  arrange(desc(mean))
+
+model_results
+```
+
+### Compare CV ROC AUC
+
+```{r}
+model_results %>%
+  ggplot(
+    aes(
+      x = reorder(Model, mean),
+      y = mean
+    )
+  ) +
+  geom_col(fill = "lightblue") +
+  coord_flip() +
+  labs(
+    title = "10-Fold Cross-Validated ROC AUC",
+    x = "Model",
+    y = "Mean ROC AUC"
+  ) +
+  theme_minimal()
+```
+
+## Interpretation
+
+The 10-fold cross-validation results show that **XGBoost** achieved the highest mean ROC AUC (**0.841**), followed by **Random Forest (0.831)**, **Logistic Regression (0.801)**, and **Decision Tree (0.749)**. This indicates that XGBoost provided the strongest overall predictive performance for identifying customers who were likely to convert.
+
+Although XGBoost achieved the highest ROC AUC, the difference between XGBoost and Random Forest (**0.010**) is **smaller than one standard error (0.0116)**. This suggests that the difference in performance is relatively small and may not be statistically meaningful. Both ensemble methods performed well and outperformed the Logistic Regression baseline and the single Decision Tree.
+
+Overall, the results support the expectation that ensemble tree-based methods outperform simpler models because they can capture more complex relationships and interactions among predictors. Based on the cross-validation results, **XGBoost would be recommended for deployment** because it achieved the highest average ROC AUC while maintaining strong and consistent predictive performance.
+
+# Model Interpretation (**XGBoost)**
+
+## Variable Importance
+
+### Variable Importance Plot
+
+The variable importance plot identifies the predictors that contributed the most to the XGBoost model. Features with higher importance scores have a greater influence on predicting customer conversion.
+
+```{r}
+vip(
+  extract_fit_parsnip(xgb_fit)$fit,
+  num_features = 10
+)
+```
+
+### Interpretation
+
+The variable importance plot shows that **PreviousPurchases** is the most influential predictor of customer conversion, followed by **PagesPerVisit**, **TimeOnSite**, **ClickThroughRate**, and **EmailClicks**. These variables suggest that a customer's previous purchasing behavior and level of engagement with the website and marketing campaigns play an important role in determining whether they will convert.
+
+Overall, the results are reasonable because customers who have purchased before and who spend more time interacting with the website or marketing content are generally more likely to make future purchases. These insights can help marketers focus their efforts on the customer behaviors that have the greatest impact on conversion.
+
+## Partial Dependence Plot (PDP)
+
+Due to compatibility issues between the current XGBoost implementation and the PDP package, a PDP was not successfully generated for this analysis. However, the variable importance results indicate that **PreviousPurchases** was the most influential predictor, suggesting that changes in customers' previous purchasing behavior have the greatest impact on the predicted probability of conversion.
+
+## SHAP Values
+
+SHAP (SHapley Additive exPlanations) values provide a detailed explanation of how each feature contributes to an individual prediction. SHAP complements the variable importance plot by showing both the magnitude and direction of each feature's effect. Although a SHAP visualization was not generated in this analysis, the variable importance results suggest that customer purchase history and website engagement variables contribute most strongly to the XGBoost model's predictions.
+
+## Client Recommendations
+
+Based on the model results, the client should prioritize customers who have a strong purchase history and high engagement with the company's website and marketing campaigns. Variables such as **PreviousPurchases**, **PagesPerVisit**, **TimeOnSite**, **ClickThroughRate**, and **EmailClicks** were identified as the most influential predictors of customer conversion.
+
+The company should focus on increasing customer engagement by improving website content, encouraging repeat purchases through loyalty programs, and creating personalized email campaigns that drive clicks and website visits. Since XGBoost achieved the highest cross-validated ROC AUC among the four models, it is recommended as the model for deployment to identify customers who are most likely to convert.
+
+# Appendix
+
+GitHub Repo: <https://github.com/gracesen/IBM-6540-M10>\
+GitHub Pages: <https://gracesen.github.io/IBM-6540-M10/>
